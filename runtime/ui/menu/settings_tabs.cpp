@@ -465,11 +465,11 @@ static void tab_graphics(float scale) {
     opt_choice("MKW_OPERATION_MODE", UI_MENU_OPERATION_MODE, mode, 2, UI_MENU_OPERATION_MODE_DESC);
     opt_group(UI_MENU_GROUP_PERFORMANCE);
     {   // the game's present interval (core/boot/game.c), live; "game" (its own 1-2 choice) is for A/B only
-        static const char *const vals[] = {"auto", "60", "30", "20", "15"};
-        const char *names[5] = {menu_text(UI_MENU_FPS_AUTO), "60", "30", "20", "15"};
+        static const char *const vals[] = {"auto", "60", "50", "45", "40", "30", "20", "15"};
+        const char *names[8] = {menu_text(UI_MENU_FPS_AUTO), "60", "50", "45", "40", "30", "20", "15"};
         // automatic while a plugin holds the hacks' lock, whatever the row says (core/boot/game.c fps_setting)
         if (hacks_locked()) opt_disable_next(UI_MENU_FPS_LOCKED);
-        opt_choice_list("MKW_FPS", UI_MENU_FPS, vals, names, 5, UI_MENU_FPS_DESC);
+        opt_choice_list("MKW_FPS", UI_MENU_FPS, vals, names, 8, UI_MENU_FPS_DESC);
     }
     // No "Logic rate" row (UI_MENU_LOGIC_HZ) until rates above 60 work: core/boot/game.c frame_logic_hz
     {   // frames made between the game's (gfx/vk/device/vk_framegen.c), live

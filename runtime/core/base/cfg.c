@@ -50,7 +50,7 @@ static const CfgRow rows[] = {
     S("VK_PRESENT", "display", "mailbox", "mailbox|fifo|immediate", LIVE),
     S("GPU_INDEX", "display", "", NULL, RESTART),
     S("PERF_OVERLAY", "display", "off", "off|fps|full", LIVE),
-    S("FPS", "display", "auto", "auto|game|60|30|20|15", LIVE),
+    S("FPS", "display", "auto", "auto|game|60|50|45|40|30|20|15", LIVE),
     S("LOGIC_HZ", "display", "60", "60|120|144|240", RESTART),
     S("LOW_LATENCY", "display", "1", "0|1", LIVE),
     // Linux: the "performance" power profile held while the game runs (core/boot/power_hold.c, #1081)
@@ -73,7 +73,7 @@ static const CfgRow rows[] = {
     // exists (pipeline prebuild), so their headroom comes from here (gfx_hdr_headroom); written only with HDR_TONEMAP
     // psychov; not a menu row
     S("HDR_SYSTEM", "display", "", NULL, LIVE),
-    S("DEVICE_PROFILE", "display", "auto", "auto|desktop|deck", RESTART),
+    S("DEVICE_PROFILE", "display", "auto", "auto|desktop|deck|ally", RESTART),
     S("RESOLUTION", "display", "original", "original|540|720|900|1080|1440|2160|2880", RESTART),
     S("ASPECT", "display", "16:9", "16:9|window|21:9|32:9|48:9", RESTART),
     S("HUD_POSITION", "display", "16:9", "16:9|edges", RESTART),   // the race HUD in the middle 16:9 or at the screen edges
@@ -618,7 +618,17 @@ int cfg_reload_key(const char *name) {
 static const struct { const char *key, *value; } DECK[] = {
     {"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1280x800"}, {"VK_PRESENT", "fifo"}, {"RESOLUTION", "720"},
 };
-static int profile = -1;   // 0 none, 1 Steam Deck
+// ROG Ally (Z1 Extreme, 1920x1080, 16:9): fullscreen 1080p, vsync, no upscaler or frame generation; FPS auto so a
+// frame that misses 60 does not slow the game down (a forced 60 runs slow motion below it).
+static const struct { const char *key, *value; } ALLY[] = {
+    {"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1920x1080"}, {"VK_PRESENT", "fifo"}, {"RESOLUTION", "1080"},
+    {"FPS", "auto"}, {"FRAMEGEN", "off"},
+    // Recording chunks of 192 draws instead of 384 (8 cores, Z1 Extreme, 1080p 40 fps, fifo): the chunks' recording
+    // 5.3 -> 4.1 ms a frame, slowest chunk 6.9 -> 5.6 ms, runs at full speed 40% -> 52% of the time; 128 recorded faster
+    // still (3.3 ms) but gained nothing more in speed.
+    {"REPLAY_PAR_DRAWS", "192"},
+};
+static int profile = -1;   // 0 none, 1 Steam Deck, 2 ROG Ally
 
 static int read_line(const char *path, char *out, size_t n) {
     FILE *f = fopen(path, "r");
@@ -639,6 +649,14 @@ static int on_steam_deck(void) {
            (!strcmp(product, "Jupiter") || !strcmp(product, "Galileo"));
 }
 
+// The ROG Ally and Ally X: ASUS board, product name containing RC71L or RC72LA (e.g. "ROG Ally RC71L_RC71L").
+static int on_rog_ally(void) {
+    char vendor[64], product[64];
+    return read_line("/sys/class/dmi/id/board_vendor", vendor, sizeof vendor) && strstr(vendor, "ASUS") &&
+           read_line("/sys/class/dmi/id/product_name", product, sizeof product) &&
+           (strstr(product, "RC71L") || strstr(product, "RC72LA"));
+}
+
 static const char *raw_get(const char *name);
 
 static int profile_of(void) {
@@ -646,8 +664,9 @@ static int profile_of(void) {
     if (p >= 0) return p;
     const char *set = raw_get(PREFIX "DEVICE_PROFILE");
     if (set && !strcmp(set, "deck")) p = 1;
+    else if (set && !strcmp(set, "ally")) p = 2;
     else if (set && *set && strcmp(set, "auto")) p = 0;
-    else p = on_steam_deck();
+    else p = on_steam_deck() ? 1 : on_rog_ally() ? 2 : 0;
     __atomic_store_n(&profile, p, __ATOMIC_RELEASE);
     return p;
 }
@@ -706,9 +725,13 @@ const char *cfg_video_failed(const char *err, char *out, int size) {
 const char *cfg_get(const char *name) {
     const char *v = raw_get(name);
     if (v || strncmp(name, PREFIX, PREFIX_LEN)) return v;
-    if (profile_of()) {
+    int prof = profile_of();
+    if (prof == 1) {
         for (size_t i = 0; i < sizeof DECK / sizeof *DECK; i++)
             if (!strcasecmp(DECK[i].key, name + PREFIX_LEN)) return DECK[i].value;
+    } else if (prof == 2) {
+        for (size_t i = 0; i < sizeof ALLY / sizeof *ALLY; i++)
+            if (!strcasecmp(ALLY[i].key, name + PREFIX_LEN)) return ALLY[i].value;
     } else if (cfg_steam_console()) {
         for (size_t i = 0; i < sizeof CONSOLE / sizeof *CONSOLE; i++)
             if (!strcasecmp(CONSOLE[i].key, name + PREFIX_LEN)) return CONSOLE[i].value;
@@ -1206,7 +1229,14 @@ void cfg_init(void) {
             rt_log("cfg: game directory %s (settings %s)", game_dir, ini_path);
         }
     }
+    {   // always: which profile is on, and the board strings it was decided from (ROG Ally: is "ASUS" / "RC71L" there?)
+        char v[64] = "?", pr[64] = "?";
+        read_line("/sys/class/dmi/id/board_vendor", v, sizeof v);
+        read_line("/sys/class/dmi/id/product_name", pr, sizeof pr);
+        rt_log("cfg: PROFILE CHECK: %s (board_vendor \"%s\", product_name \"%s\")",
+               profile_of() == 2 ? "ROG Ally preset ON" : profile_of() == 1 ? "Steam Deck preset ON" : "NO preset", v, pr);
+    }
     if (profile_of())
-        rt_log("cfg: device profile Steam Deck: defaults for the keys mkw.ini does not set (MKW_DEVICE_PROFILE=desktop "
-               "turns it off)");
+        rt_log("cfg: device profile %s: defaults for the keys mkw.ini does not set (MKW_DEVICE_PROFILE=desktop "
+               "turns it off)", profile_of() == 2 ? "ROG Ally" : "Steam Deck");
 }

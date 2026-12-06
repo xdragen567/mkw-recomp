@@ -206,6 +206,18 @@ static void frame_trace(uint64_t obj, uint64_t t0) {
 
 // The interval counts vsync ticks of MKW_LOGIC_HZ (n): MKW_FPS's rates are n/fps ticks (120 Hz: 30 fps is 4)
 static int fixed_interval(const char *fps, int n) {
+    // Experimental 40, 45 and 50: a frame is n/fps ticks (1.5, 1.33, 1.2 at 60), so the interval alternates, each frame
+    // taking the whole ticks that have passed since the last (floor((k+1)n/fps) - floor(kn/fps): 2 1, 1 1 2, 1 1 1 1 2).
+    // Uneven on a screen whose refresh is no multiple of it, the price of the rate.
+    {
+        int f = !strcmp(fps, "40") ? 40 : !strcmp(fps, "45") ? 45 : !strcmp(fps, "50") ? 50 : 0;
+        if (f) {
+            static unsigned k;
+            int iv = (int)(((k + 1) * (unsigned)n) / (unsigned)f - (k * (unsigned)n) / (unsigned)f);
+            k = (k + 1) % (unsigned)f;
+            return iv < 1 ? 1 : iv;
+        }
+    }
     static const struct { const char *name; int iv; } t[] = {{"60", 1}, {"30", 2}, {"20", 3}, {"15", 4}};
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++)
         if (!strcmp(fps, t[i].name)) return (t[i].iv * n + 30) / 60;

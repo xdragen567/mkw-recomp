@@ -88,6 +88,7 @@ enum { WHY_REPORT, WHY_RESET, WHY_COND, WHY_QUEUE, WHY_FEW, WHY_BUSY, WHY_TEMPOR
 
 static struct {
     int mode, walk_diag, threads, chunk_draws, first_draws, reverse, warm, depth_off;
+    int ops_cap;   // MKW_REPLAY_PAR_OPS: a chunk holding this many ops is cut in a pass too (0 off)
     int order[MAX_CHUNKS], norder;   // MKW_REPLAY_PAR_ORDER=a,b,c...: the first chunks taken in that order
     int cut, cut_op;                 // MKW_REPLAY_PAR_CUT, MKW_REPLAY_PAR_CUT_OP
     int oplog[2];                    // MKW_REPLAY_PAR_OPLOG
@@ -391,18 +392,19 @@ static int plan(const VkExec *ex0, const uint64_t *handles, int n, int C) {
     Pos p = {0, 0, nvn_op_first(handles[0]), {0}};
     chunk_add(&p, w);
     vk_exec_shadow_walk(&P.shc, NULL, VK_SHADOW_BEGIN);
-    int draws = 0, in_chunk = 0;
+    int draws = 0, in_chunk = 0, ops_in = 0;
     while (settle(&p, handles, n)) {
         const op_hdr *h = p.h;
+        ops_in++;
         const void *a = nvn_op_payload(h);
         Pos at = p;   // the op itself: a cut before it starts the next chunk there
         p.h = nvn_op_next(h);
         if (P.head_now && head_stop(h, a)) {
             if (!head_end(&at, w, draws)) return 0;
-            in_chunk = 0;
+            in_chunk = 0, ops_in = 0;
         }
         if (!P.head_now && P.cut_op && P.plan_ops == (uint64_t)P.cut_op && P.nch + P.qleft < MAX_CHUNKS)
-            in_chunk = 0, chunk_add(&at, w);
+            in_chunk = 0, ops_in = 0, chunk_add(&at, w);
         if (P.oplog[1] && draws >= P.oplog[0] && draws <= P.oplog[1])
             rt_log("vk: par oplog: submission %llu after draw %d: op %llu %s", (unsigned long long)P.subs, draws,
                    (unsigned long long)P.plan_ops, nvn_op_name(h->op));
@@ -416,10 +418,10 @@ static int plan(const VkExec *ex0, const uint64_t *handles, int n, int C) {
                 if (P.head_now) {
                     if (fits && draws >= P.head_draws) {
                         if (!head_end(&at, w, draws)) return 0;
-                        in_chunk = 0;
+                        in_chunk = 0, ops_in = 0;
                     }
-                } else if (!P.cut && !P.cut_op && in_chunk >= chunk_size(P.nch - 1, C) && fits)
-                    in_chunk = 0, chunk_add(&at, w);
+                } else if (!P.cut && !P.cut_op && (in_chunk >= chunk_size(P.nch - 1, C) || (P.ops_cap && ops_in >= P.ops_cap)) && fits)
+                    in_chunk = 0, ops_in = 0, chunk_add(&at, w);
                 P.wdimg = dimg, P.wdlayers = di ? di->layers : 0;
                 if (dimg) dimg_note(dimg);
                 w->rt = *(const p_set_rt *)a, w->rt_resolved = 0;
@@ -456,7 +458,7 @@ static int plan(const VkExec *ex0, const uint64_t *handles, int n, int C) {
                     break;
                 }
                 if (P.nch >= MAX_CHUNKS) return bail(WHY_QUEUE);
-                P.plan_ops++, in_chunk = 0, chunk_add(&p, w), P.plan_ops--, P.n_qcut++;
+                P.plan_ops++, in_chunk = 0, ops_in = 0, chunk_add(&p, w), P.plan_ops--, P.n_qcut++;
             }
             break;
         case OP_BIND_TEX:
@@ -496,8 +498,8 @@ static int plan(const VkExec *ex0, const uint64_t *handles, int n, int C) {
                     vk_exec_shadow_walk(&P.shc, w, VK_SHADOW_DRAW);
                 if (P.pipe_now && !(draws & 31) && P.sent < P.avail) send_ready(0);   // the chunks done meanwhile
                 if (P.head_now ? 0 : P.cut_op ? 0 : P.cut ? draws == P.cut
-                             : ++in_chunk >= 2 * chunk_size(P.nch - 1, C) && P.inpass && P.nch + P.qleft < MAX_CHUNKS && !P.dc_img)
-                    P.plan_ops++, in_chunk = 0, chunk_add(&p, w), P.plan_ops--, P.n_inpass += !P.cut;
+                             : (++in_chunk >= 2 * chunk_size(P.nch - 1, C) || (P.ops_cap && ops_in >= P.ops_cap)) && P.inpass && P.nch + P.qleft < MAX_CHUNKS && !P.dc_img)
+                    P.plan_ops++, in_chunk = 0, ops_in = 0, chunk_add(&p, w), P.plan_ops--, P.n_inpass += !P.cut;
             } else if (!vk_exec_state_op(w, h->op, a) && !vk_exec_bind_state(w, h->op, a)) {
                 vk_exec_xfer_state(w, h->op, a);
             }
@@ -727,6 +729,12 @@ static void setup(void) {
     P.walk_diag = e && atoi(e) > 0;
     e = cfg_get("MKW_REPLAY_PAR_DRAWS");
     P.chunk_draws = e && atoi(e) > 0 ? atoi(e) : 384;
+    // MKW_REPLAY_PAR_OPS: chunks are cut by draws, but recording time follows ops: the Z1 Extreme's log has chunk 4 at
+    // 6.2-6.4k ops recording 4.0-4.7 ms next to chunks of ~2.9k ops at 1.0-1.4 ms, which sets the longest chunk. With
+    // a cap the chunk is cut earlier, in its pass too (a cut inside a pass costs the GPU a store and load of its targets
+    // and a barrier: measured +1.6-1.9 ms on a 660M, so this is for measuring, off by default).
+    e = cfg_get("MKW_REPLAY_PAR_OPS");
+    P.ops_cap = e && atoi(e) > 0 ? atoi(e) : 0;
     // MKW_REPLAY_PAR_WARM (120): submissions replayed serially first, so the lazily set up switches and caches settle.
     // mkw --replay sets 0: a capture holds 12-16 submissions, and with 120 none was ever recorded in chunks.
     e = cfg_get("MKW_REPLAY_PAR_WARM");

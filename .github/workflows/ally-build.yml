@@ -1,0 +1,56 @@
+name: ally-build
+# Manual run only: Actions tab -> ally-build -> Run workflow. Builds the x86_64 Linux AppImage for the ROG Ally.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version string for the AppImage"
+        default: "0.1.23"
+env:
+  VMA_URL: https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/v3.4.0/include/vk_mem_alloc.h
+  VMA_SHA256: 8487b7995ad3b263eb73bc5b9a77d71aa69b6bef5d58a715c02d2663afd81f1a
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed git ccache clang lld llvm ninja make cmake pkgconf expat binutils uv python
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: ccache in the checkout, kept between runs
+        run: echo "CCACHE_DIR=$PWD/.ccache" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ccache-ally-${{ github.sha }}
+          restore-keys: ccache-ally-
+      - name: Git trusts the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: VMA header
+        run: |
+          mkdir -p scratchpad/vma
+          curl -sSfL -o scratchpad/vma/vk_mem_alloc.h "$VMA_URL"
+          echo "$VMA_SHA256  scratchpad/vma/vk_mem_alloc.h" | sha256sum -c -
+      - uses: actions/cache@v6
+        with:
+          path: build/sysroot
+          key: sysroot-${{ hashFiles('tools/build/sysroot.py') }}
+      - name: Steam Runtime sysroot (glibc 2.31)
+        run: uv run tools/build/sysroot.py
+      - name: Runtime and launcher
+        run: uv run tools/build/build.py --dist --runtime-only --sysroot build/sysroot
+      - uses: actions/cache@v6
+        with:
+          path: build/dist/dl/llvm-*
+          key: llvm-clang-ally-${{ hashFiles('tools/build/llvm_clang.py') }}
+      - name: Setup tools
+        run: uv run tools/build/dist.py --target linux
+      - name: AppImage
+        run: uv run tools/build/release.py --target linux --version "${{ inputs.version }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mkw-ally-appimage
+          path: build/release/*.AppImage
+          retention-days: 14
