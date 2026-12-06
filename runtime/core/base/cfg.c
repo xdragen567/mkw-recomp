@@ -627,6 +627,10 @@ static const struct { const char *key, *value; } ALLY[] = {
     // 5.3 -> 4.1 ms a frame, slowest chunk 6.9 -> 5.6 ms, runs at full speed 40% -> 52% of the time; 128 recorded faster
     // still (3.3 ms) but gained nothing more in speed.
     {"REPLAY_PAR_DRAWS", "192"},
+    // Eviction of idle textures when the video heap nears its budget: on the Ally (6.8 GB heap budget, shared RAM) the
+    // VMA blocks grew 5.1 -> 6.7 GB over a 17 minute session (98 % of the budget) and the worst frames went from 30 to
+    // 80-170 ms, as in issue #747. Idle line 1800 submits (about 10 s), so textures still in use are not touched.
+    {"TEX_PRESSURE", "1"},
 };
 static int profile = -1;   // 0 none, 1 Steam Deck, 2 ROG Ally
 
